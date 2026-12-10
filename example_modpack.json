@@ -1,0 +1,40 @@
+{
+  "name": "Stardew Temel Otomasyon ve QoL Paketi",
+  "profile": "qol_pack",
+  "mods": [
+    {
+      "unique_id": "Pathoschild.ContentPatcher",
+      "name": "Content Patcher",
+      "nexus_id": 1915,
+      "github_repo": "Pathoschild/StardewMods",
+      "enabled": true
+    },
+    {
+      "unique_id": "Pathoschild.Automate",
+      "name": "Automate",
+      "nexus_id": 1063,
+      "github_repo": "Pathoschild/StardewMods",
+      "enabled": true
+    },
+    {
+      "unique_id": "spacechase0.GenericModConfigMenu",
+      "name": "Generic Mod Config Menu",
+      "nexus_id": 5098,
+      "github_repo": "spacechase0/StardewValleyMods",
+      "enabled": true
+    },
+    {
+      "unique_id": "CJBok.CheatsMenu",
+      "name": "CJB Cheats Menu",
+      "nexus_id": 4,
+      "github_repo": "CJBok/SDV-Mods",
+      "enabled": true
+    },
+    {
+      "unique_id": "Annosz.UiInfoSuite2",
+      "name": "UI Info Suite 2",
+      "github_repo": "Annosz/UIInfoSuite2",
+      "enabled": true
+    }
+  ]
+}

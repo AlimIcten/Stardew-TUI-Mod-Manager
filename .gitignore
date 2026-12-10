@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+*.db
+.DS_Store
+collection_*.json
+*_modpack.json
+!example_modpack.json
+
