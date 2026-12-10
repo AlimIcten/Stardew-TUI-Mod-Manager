@@ -1,0 +1,28 @@
+name: Bug Report / Hata Bildirimi
+description: Report a bug or unexpected behavior
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description / Açıklama
+      description: What happened vs. what you expected?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / Yeniden Üretme Adımları
+      placeholder: |
+        1. Run `./stardew-tui.sh`
+        2. Click '...'
+        3. See error
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment / Ortam
+      placeholder: "Arch Linux / KDE Plasma / Python 3.13 / SMAPI 4.1.0"
+    validations:
+      required: true

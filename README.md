@@ -1,6 +1,14 @@
 # Stardew-TUI Mod Manager (Linux)
 
+[![CI](https://github.com/AlimIcten/Stardew-TUI-Mod-Manager/actions/workflows/ci.yml/badge.svg)](https://github.com/AlimIcten/Stardew-TUI-Mod-Manager/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/AlimIcten/Stardew-TUI-Mod-Manager/actions/workflows/codeql.yml/badge.svg)](https://github.com/AlimIcten/Stardew-TUI-Mod-Manager/actions/workflows/codeql.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
+[![Platform: Linux](https://img.shields.io/badge/Platform-Linux-FCC624.svg)](#kurulum-adımları)
+
 Linux sistemler için Python 3.11+ ve **Textual** ile geliştirilmiş; Stardrop benzeri **Symlink tabanlı profil yalıtımı**, **SMAPI Resmi Web API** üzerinden tek istekte toplu güncelleme kontrolü, **Nexus Mods Koleksiyonu (GraphQL)** doğrudan içe aktarma ve **GitHub + Tarayıcı Userscript Köprüsü** ile tam otomatik mod paketi (`modpack.json`) kurulumu sunan modern terminal (TUI) mod yöneticisi.
+
+> **EN:** A modern Linux terminal (TUI) mod manager for Stardew Valley built with Python 3.11+ and Textual — featuring symlink-based profile isolation, per-profile `config.json` separation, batch SMAPI Web API update checks, direct Nexus Collection (GraphQL) imports, and hybrid GitHub + browser Userscript downloads.
 
 ---
 
@@ -78,3 +86,21 @@ pip install textual httpx json5
 2. **Nexus Koleksiyon URL'si veya Slug kodu** kutusuna koleksiyon adresini (örn: `https://www.nexusmods.com/games/stardewvalley/collections/tckf0m` veya `tckf0m`) yazın.
 3. **`Koleksiyonu Çek ve Doğrudan Kur`** butonuna basın.
 4. Uygulama koleksiyonu Nexus GraphQL API'den otomatik çeker, JSON olarak kaydeder ve tüm modları sırasıyla Yerel Havuz, GitHub Releases ve Nexus Userscript Köprüsü üzerinden indirip hedef profile kurar.
+
+---
+
+## Ortam Değişkenleri / Environment Variables
+
+| Değişken | Varsayılan | Açıklama |
+| --- | --- | --- |
+| `XDG_DATA_HOME` | `~/.local/share` | Mod havuzu (`mods_pool`), profiller ve SQLite veritabanı (`mods.db`) kök dizini |
+| `XDG_CONFIG_HOME` | `~/.config` | `settings.json` yapılandırma dosyasının tutulduğu dizin |
+| `XDG_CACHE_HOME` | `~/.cache` | İndirilen arşivler ve `smapi_launch.log` önbellek dizini |
+
+---
+
+## Katkıda Bulunma, Güvenlik ve Lisans
+
+- **Katkı:** [CONTRIBUTING.md](CONTRIBUTING.md) ve [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- **Güvenlik Bildirimi:** [SECURITY.md](SECURITY.md)
+- **Lisans:** [MIT License](LICENSE)
