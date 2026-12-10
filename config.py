@@ -73,6 +73,10 @@ def load_settings() -> dict:
 
 
 def save_settings(settings: dict) -> None:
-    """Ayarları diske kaydeder."""
+    """Ayarları diske kaydeder ve dosya izinlerini yalnızca kullanıcıya özel (0600) yapar."""
     ensure_directories()
     SETTINGS_FILE.write_text(json.dumps(settings, indent=2, ensure_ascii=False), encoding="utf-8")
+    try:
+        os.chmod(SETTINGS_FILE, 0o600)
+    except OSError:
+        pass

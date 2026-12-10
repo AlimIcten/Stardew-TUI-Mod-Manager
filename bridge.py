@@ -139,18 +139,35 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"error": "Not found"})
 
+    MAX_BODY_BYTES = 1_048_576  # 1 MiB
+
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
 
         if parsed.path == "/api/resolve-task":
-            length = int(self.headers.get("Content-Length", 0))
-            raw_body = self.rfile.read(length).decode("utf-8")
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                self._send_json(400, {"ok": False, "error": "Geçersiz Content-Length"})
+                return
+            if length < 0 or length > self.MAX_BODY_BYTES:
+                self._send_json(413, {"ok": False, "error": "İstek gövdesi çok büyük"})
+                return
+
+            raw_body = self.rfile.read(length).decode("utf-8", errors="replace")
             try:
                 data = json.loads(raw_body)
+                dl_url = data.get("download_url")
+                if dl_url is not None:
+                    dl_parsed = urllib.parse.urlparse(str(dl_url))
+                    if dl_parsed.scheme != "https" or not dl_parsed.netloc:
+                        self._send_json(400, {"ok": False, "error": "Yalnızca geçerli HTTPS URL kabul edilir"})
+                        return
+
                 task = self.state.mark_resolved(
                     task_id=str(data.get("task_id", "")),
                     success=bool(data.get("success")),
-                    download_url=data.get("download_url"),
+                    download_url=dl_url,
                     file_id=data.get("file_id"),
                     error=data.get("error"),
                 )

@@ -1,12 +1,23 @@
 import json
+import re
 import shutil
 import subprocess
+import tarfile
 import zipfile
 import tempfile
 from pathlib import Path
 from config import MODS_POOL_DIR, PROFILES_DIR, PROTECTED_SMAPI_MODS, ensure_directories
 from manifest_parser import ModManifest, discover_manifests_in_directory
 from database import ModDatabase
+
+
+def _sanitize_path_component(value: str, fallback: str = "mod") -> str:
+    """Klasör/dosya adı olarak kullanılacak metinden path traversal karakterlerini temizler."""
+    cleaned = re.sub(r"[^a-zA-Z0-9._@-]", "_", value.strip())
+    cleaned = cleaned.strip(".")
+    if not cleaned or ".." in cleaned:
+        raise ValueError(f"Geçersiz dosya/klasör kimliği: {value!r}")
+    return cleaned or fallback
 
 
 class ProfileManager:
@@ -47,12 +58,16 @@ class ProfileManager:
                 zf.extractall(dest_resolved)
             return
 
-        # Standart tar/zip formatlarını dene
-        try:
-            shutil.unpack_archive(str(archive_path), str(dest_resolved))
+        if tarfile.is_tarfile(archive_path):
+            with tarfile.open(archive_path, "r:*") as tf:
+                for member in tf.getmembers():
+                    target_path = (dest_resolved / member.name).resolve()
+                    if not target_path.is_relative_to(dest_resolved):
+                        raise ValueError(
+                            f"Güvenlik hatası: Tar arşivi içinde geçersiz dosya yolu ({member.name})"
+                        )
+                tf.extractall(dest_resolved, filter="data")
             return
-        except Exception:
-            pass
 
         # .7z veya .rar için sistemdeki 7z / bsdtar / unrar araçlarını dene
         for cmd in (
@@ -84,8 +99,12 @@ class ProfileManager:
 
             for manifest in manifests:
                 assert manifest.source_path is not None
-                safe_folder_name = f"{manifest.unique_id}@{manifest.version}"
-                dest_pool_path = MODS_POOL_DIR / safe_folder_name
+                safe_uid = _sanitize_path_component(manifest.unique_id)
+                safe_ver = _sanitize_path_component(manifest.version)
+                safe_folder_name = f"{safe_uid}@{safe_ver}"
+                dest_pool_path = (MODS_POOL_DIR / safe_folder_name).resolve()
+                if not dest_pool_path.is_relative_to(MODS_POOL_DIR.resolve()):
+                    raise ValueError(f"Güvenlik hatası: Havuz dışına yazma engellendi ({safe_folder_name})")
 
                 if dest_pool_path.exists():
                     shutil.rmtree(dest_pool_path)
@@ -104,7 +123,11 @@ class ProfileManager:
         Her profilin kendi config.json dosyasını yalıtır.
         Mod klasörü içindeki config.json'ı profile özel saklama alanına yönlendirir.
         """
-        profile_cfg_dir = PROFILES_DIR / profile_name / "configs" / unique_id
+        safe_profile = _sanitize_path_component(profile_name, fallback="default")
+        safe_uid = _sanitize_path_component(unique_id)
+        profile_cfg_dir = (PROFILES_DIR / safe_profile / "configs" / safe_uid).resolve()
+        if not profile_cfg_dir.is_relative_to(PROFILES_DIR.resolve()):
+            raise ValueError(f"Güvenlik hatası: Profil dizini dışına erişim engellendi ({profile_name})")
         profile_cfg_dir.mkdir(parents=True, exist_ok=True)
         profile_cfg_file = profile_cfg_dir / "config.json"
 
