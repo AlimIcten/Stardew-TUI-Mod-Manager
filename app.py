@@ -5,6 +5,8 @@ import shutil
 import subprocess
 from collections.abc import Iterable
 from pathlib import Path
+from rich.markup import escape
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -32,7 +34,10 @@ from config import (
     PROFILES_DIR,
     detect_game_path,
     load_settings,
+    safe_child_path,
+    sanitize_path_component,
     save_settings,
+    validate_profile_name,
 )
 from database import ModDatabase
 from profile_manager import ProfileManager
@@ -83,7 +88,7 @@ class ConfigEditorModal(ModalScreen[bool]):
 
         with Vertical(id="modal_dialog"):
             yield Label(
-                f"[bold #89b4fa]{self.mod_name}[/] — Profil Yapılandırması ({self.config_path.name})"
+                f"[bold #89b4fa]{escape(self.mod_name)}[/] — Profil Yapılandırması ({escape(self.config_path.name)})"
             )
             yield TextArea(initial_text, language="json", id="config_editor")
             with Horizontal(classes="toolbar"):
@@ -166,16 +171,19 @@ class DeleteModModal(ModalScreen[str]):
     def compose(self) -> ComposeResult:
         other_profiles = [p for p in self.used_profiles if p != self.active_profile]
         other_info = (
-            f"\n[yellow]Not:[/] Bu mod şu profillerde de kullanılıyor: [bold]{', '.join(other_profiles)}[/]"
+            f"\n[yellow]Not:[/] Bu mod şu profillerde de kullanılıyor: [bold]{escape(', '.join(other_profiles))}[/]"
             if other_profiles
             else "\n[dim]Bu mod başka hiçbir profilde kullanılmıyor.[/]"
         )
 
         with Vertical(id="delete_dialog"):
-            yield Label(f"Modu Sil: {self.mod_name} (v{self.version})", id="delete_title")
+            yield Label(
+                f"Modu Sil: {escape(self.mod_name)} (v{escape(self.version)})",
+                id="delete_title",
+            )
             yield Static(
-                f"UniqueID: [cyan]{self.unique_id}[/]\n"
-                f"Aktif Profil: [bold]{self.active_profile}[/]{other_info}\n\n"
+                f"UniqueID: [cyan]{escape(self.unique_id)}[/]\n"
+                f"Aktif Profil: [bold]{escape(self.active_profile)}[/]{other_info}\n\n"
                 "Modu yalnızca bu profilden mi kaldırmak istiyorsunuz, yoksa diskten (havuzdan) kalıcı olarak mı silmek istiyorsunuz?",
                 id="delete_desc",
             )
@@ -336,7 +344,7 @@ class ArchivePickerModal(ModalScreen[Path | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="picker_dialog"):
-            yield Label(f"[bold #89b4fa]{self.picker_title}[/]")
+            yield Label(f"[bold #89b4fa]{escape(self.picker_title)}[/]")
             with Horizontal(classes="toolbar"):
                 yield Button("İndirilenler", id="btn_pick_downloads", variant="default")
                 yield Button("Ev Dizini", id="btn_pick_home", variant="default")
@@ -362,7 +370,7 @@ class ArchivePickerModal(ModalScreen[Path | None]):
     def on_directory_tree_file_selected(self, event: DirectoryTree.FileSelected) -> None:
         self.selected_file = event.path
         self.query_one("#picker_selected", Static).update(
-            f"[bold green]Seçilen:[/] {event.path}"
+            f"[bold green]Seçilen:[/] {escape(str(event.path))}"
         )
 
     def action_cancel(self) -> None:
@@ -525,6 +533,8 @@ class StardewTUIApp(App):
             bridge_server=self.bridge_server,
         )
         self._row_mod_map: dict[str, dict] = {}
+        self._cached_mods: list[dict] = []
+        self._cached_profile: str | None = None
         self._search_query: str = ""
         self._state_filter: str = "all"
 
@@ -697,10 +707,15 @@ class StardewTUIApp(App):
                             id="input_github_token",
                         )
                         yield Label(
-                            f"Mod Havuzu: {MODS_POOL_DIR}  |  Profiller: {PROFILES_DIR}  |  Önbellek: {DOWNLOADS_DIR}"
+                            f"Mod Havuzu: {escape(str(MODS_POOL_DIR))}  |  Profiller: {escape(str(PROFILES_DIR))}  |  Önbellek: {escape(str(DOWNLOADS_DIR))}"
                         )
                         yield Label(
                             f"Userscript Localhost Köprüsü: http://127.0.0.1:{self.bridge_server.port} (Aktif)"
+                        )
+                        yield Label("Köprü Oturum Tokeni (X-Bridge-Token — Userscript rozetine tıklayıp yapıştırın):")
+                        yield Input(
+                            value=self.bridge_server.token,
+                            id="input_bridge_token",
                         )
                         with Horizontal(classes="toolbar"):
                             yield Button("Ayarları Kaydet", id="btn_save_settings", variant="warning")
@@ -735,12 +750,16 @@ class StardewTUIApp(App):
         if self.active_profile in profiles:
             select.value = self.active_profile
 
-    def refresh_mods_table(self, preserve_uid: str | None = None) -> None:
+    def refresh_mods_table(self, preserve_uid: str | None = None, reload_db: bool = True) -> None:
         table = self.query_one("#mods_table", DataTable)
         table.clear()
         self._row_mod_map.clear()
 
-        all_mods = self.db.get_profile_mods(self.active_profile)
+        if reload_db or self._cached_profile != self.active_profile:
+            self._cached_mods = self.db.get_profile_mods(self.active_profile)
+            self._cached_profile = self.active_profile
+
+        all_mods = self._cached_mods
         total_count = len(all_mods)
         active_count = sum(1 for m in all_mods if m.get("enabled"))
         inactive_count = total_count - active_count
@@ -761,9 +780,10 @@ class StardewTUIApp(App):
             if self._state_filter == "disabled" and is_enabled:
                 continue
 
-            uid = m["unique_id"]
-            name = m.get("name", "")
-            author = m.get("author") or "Bilinmiyor"
+            uid = str(m["unique_id"])
+            name = str(m.get("name") or "")
+            author = str(m.get("author") or "Bilinmiyor")
+            version = str(m.get("version") or "")
             sources = []
             if m.get("github_repo"):
                 sources.append(f"GitHub:{m['github_repo']}")
@@ -779,11 +799,11 @@ class StardewTUIApp(App):
             status_badge = "[bold green]✔ AKTİF[/]" if is_enabled else "[bold red]✖ PASİF[/]"
             row_key = table.add_row(
                 status_badge,
-                name,
-                m["version"],
-                author,
-                uid,
-                source_str,
+                Text(name),
+                Text(version),
+                Text(author),
+                Text(uid),
+                Text(source_str),
                 key=uid,
             )
             self._row_mod_map[str(row_key.value)] = m
@@ -815,7 +835,7 @@ class StardewTUIApp(App):
             detail_bar.update("")
             return
 
-        desc = mod.get("description") or "Açıklama belirtilmemiş."
+        desc = str(mod.get("description") or "Açıklama belirtilmemiş.")
         cp_for = mod.get("content_pack_for")
         deps_raw = mod.get("dependencies_json")
         req_deps = []
@@ -828,10 +848,10 @@ class StardewTUIApp(App):
                         req_deps.append(str(d["UniqueID"]))
             except Exception:
                 pass
-        dep_str = f" | [yellow]Gereksinimler:[/] {', '.join(req_deps)}" if req_deps else ""
+        dep_str = f" | [yellow]Gereksinimler:[/] {escape(', '.join(req_deps))}" if req_deps else ""
         detail_bar.update(
-            f"[bold #89b4fa]{mod['name']}[/] v{mod['version']}: {desc}{dep_str}\n"
-            f"[dim]Kısayollar: [Space] Aktif/Pasif Değiştir | [C] config.json Düzenle | [Del/X] Modu Sil | [O] Klasörü Aç | [V] Bağımlılık Testi[/]"
+            f"[bold #89b4fa]{escape(str(mod['name']))}[/] v{escape(str(mod['version']))}: {escape(desc)}{dep_str}\n"
+            "[dim]Kısayollar: \\[Space] Aktif/Pasif Değiştir | \\[C] config.json Düzenle | \\[Del/X] Modu Sil | \\[O] Klasörü Aç | \\[V] Bağımlılık Testi[/]"
         )
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
@@ -841,7 +861,7 @@ class StardewTUIApp(App):
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "input_search":
             self._search_query = event.value
-            self.refresh_mods_table()
+            self.refresh_mods_table(reload_db=False)
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "select_profile" and event.value:
@@ -849,11 +869,11 @@ class StardewTUIApp(App):
             if new_profile != self.active_profile:
                 self.settings["active_profile"] = new_profile
                 save_settings(self.settings)
-                self.refresh_mods_table()
-                self.log_message(f"[cyan]Aktif profil değiştirildi:[/] [bold]{new_profile}[/]")
+                self.refresh_mods_table(reload_db=True)
+                self.log_message(f"[cyan]Aktif profil değiştirildi:[/] [bold]{escape(new_profile)}[/]")
         elif event.select.id == "select_filter_state" and event.value:
             self._state_filter = str(event.value)
-            self.refresh_mods_table()
+            self.refresh_mods_table(reload_db=False)
 
     def action_focus_search(self) -> None:
         self.query_one("#input_search", Input).focus()
@@ -878,9 +898,9 @@ class StardewTUIApp(App):
         )
         state_txt = "AKTİF" if new_state else "PASİF"
         self.log_message(
-            f"[yellow]{mod_data['name']}[/] durumu [bold]{state_txt}[/] olarak güncellendi."
+            f"[yellow]{escape(str(mod_data['name']))}[/] durumu [bold]{state_txt}[/] olarak güncellendi."
         )
-        self.refresh_mods_table(preserve_uid=uid)
+        self.refresh_mods_table(preserve_uid=uid, reload_db=True)
 
     def action_remove_selected_mod(self) -> None:
         mod_data = self._get_selected_mod()
@@ -898,17 +918,17 @@ class StardewTUIApp(App):
             if choice == "profile":
                 self.profile_manager.remove_mod_from_profile(self.active_profile, uid)
                 self.log_message(
-                    f"[bold yellow]'{name}' ({uid})[/] '{self.active_profile}' profilinden kaldırıldı (Havuzda korunuyor)."
+                    f"[bold yellow]'{escape(name)}' ({escape(uid)})[/] '{escape(self.active_profile)}' profilinden kaldırıldı (Havuzda korunuyor)."
                 )
                 self.notify(f"{name} profilden kaldırıldı.")
-                self.refresh_mods_table()
+                self.refresh_mods_table(reload_db=True)
             elif choice == "permanent":
                 self.profile_manager.delete_mod_completely(uid, version, pool_path)
                 self.log_message(
-                    f"[bold red][Kalıcı Silindi][/] '{name}' v{version} ({uid}) tüm profillerden ve diskten silindi."
+                    f"[bold red]\\[Kalıcı Silindi][/] '{escape(name)}' v{escape(version)} ({escape(uid)}) tüm profillerden ve diskten silindi."
                 )
                 self.notify(f"{name} kalıcı olarak silindi.", severity="warning")
-                self.refresh_mods_table()
+                self.refresh_mods_table(reload_db=True)
 
         self.push_screen(
             DeleteModModal(
@@ -935,7 +955,7 @@ class StardewTUIApp(App):
         def _after_edit(saved: bool | None) -> None:
             if saved:
                 self.log_message(
-                    f"[bold green][Config Kaydedildi][/] {mod_data['name']} ({self.active_profile}): {cfg_path}"
+                    f"[bold green]\\[Config Kaydedildi][/] {escape(str(mod_data['name']))} ({escape(self.active_profile)}): {escape(str(cfg_path))}"
                 )
                 self.notify(f"{mod_data['name']} config.json kaydedildi.")
 
@@ -945,41 +965,51 @@ class StardewTUIApp(App):
         warnings = self.profile_manager.validate_profile_dependencies(self.active_profile)
         if not warnings:
             self.log_message(
-                f"[bold green][Bağımlılık Kontrolü: {self.active_profile}][/] Tüm etkin modların bağımlılıkları eksiksiz!"
+                f"[bold green]\\[Bağımlılık Kontrolü: {escape(self.active_profile)}][/] Tüm etkin modların bağımlılıkları eksiksiz!"
             )
             self.notify("Tüm bağımlılıklar tamam!", severity="information")
         else:
             self.log_message(
-                f"[bold yellow][Bağımlılık Uyarısı: {self.active_profile}][/] {len(warnings)} eksik/pasif gereksinim tespit edildi:"
+                f"[bold yellow]\\[Bağımlılık Uyarısı: {escape(self.active_profile)}][/] {len(warnings)} eksik/pasif gereksinim tespit edildi:"
             )
             for w in warnings:
-                self.log_message(f"  [yellow]⚠[/] {w}")
+                self.log_message(f"  [yellow]⚠[/] {escape(w)}")
             self.notify(f"{len(warnings)} bağımlılık uyarısı bulundu (Log paneline bakın).", severity="warning")
 
     def action_deploy_active_profile(self) -> None:
-        try:
-            warnings = self.profile_manager.validate_profile_dependencies(self.active_profile)
-            for w in warnings:
-                self.log_message(f"[yellow][Bağımlılık Uyarısı][/] {w}")
+        self.run_worker(self._deploy_active_profile_async(), exclusive=False)
 
-            res = self.profile_manager.deploy_profile(self.active_profile)
+    async def _deploy_active_profile_async(self) -> None:
+        profile = self.active_profile
+        try:
+            warnings = self.profile_manager.validate_profile_dependencies(profile)
+            for w in warnings:
+                self.log_message(f"[yellow]\\[Bağımlılık Uyarısı][/] {escape(w)}")
+
+            res = await asyncio.to_thread(self.profile_manager.deploy_profile, profile)
             msg = (
-                f"[bold green]Profil Dağıtıldı ({self.active_profile}):[/] "
+                f"[bold green]Profil Dağıtıldı ({escape(profile)}):[/] "
                 f"{res['deployed']} Symlink bağlandı, {res['removed']} eski bağ temizlendi."
             )
             self.log_message(msg)
-            self.notify(f"{self.active_profile} profili Mods/ klasörüne bağlandı.")
+            self.notify(f"{profile} profili Mods/ klasörüne bağlandı.")
         except Exception as exc:
-            self.log_message(f"[bold red]Dağıtım Hatası:[/] {exc}")
+            self.log_message(f"[bold red]Dağıtım Hatası:[/] {escape(str(exc))}")
             self.notify(str(exc), severity="error")
 
     def action_check_and_update_all(self) -> None:
-        asyncio.create_task(self._run_full_update_workflow())
+        self.run_worker(self._run_full_update_workflow(), exclusive=False)
 
     async def _run_full_update_workflow(self) -> None:
         profile = self.active_profile
+        existing_mods = self.db.get_profile_mods(profile)
+        enabled_snapshot = {
+            str(m["unique_id"]).lower(): bool(m.get("enabled", 1))
+            for m in existing_mods
+        }
+
         self.log_message(
-            f"[bold cyan][{profile}] SMAPI Web API üzerinden toplu güncelleme kontrolü başlatıldı...[/]"
+            f"[bold cyan]\\[{escape(profile)}] SMAPI Web API üzerinden toplu güncelleme kontrolü başlatıldı...[/]"
         )
         try:
             summary = await self.updater.auto_update_profile(profile, redeploy=False)
@@ -988,12 +1018,12 @@ class StardewTUIApp(App):
                 f"[green]{summary.up_to_date_count}[/] mod güncel."
             )
             for gh_up in summary.updated_via_github:
-                self.log_message(f"[bold green][GitHub Güncellendi][/] {gh_up}")
+                self.log_message(f"[bold green]\\[GitHub Güncellendi][/] {escape(gh_up)}")
 
             if summary.pending_nexus_queue:
                 count = len(summary.pending_nexus_queue)
                 self.log_message(
-                    f"[bold yellow][Nexus Köprüsü][/] {count} mod için tarayıcıdaki Userscript üzerinden CDN bağlantısı çözülüyor..."
+                    f"[bold yellow]\\[Nexus Köprüsü][/] {count} mod için tarayıcıdaki Userscript üzerinden CDN bağlantısı çözülüyor..."
                 )
                 batch_items = [
                     {
@@ -1006,7 +1036,7 @@ class StardewTUIApp(App):
                 ]
 
                 def _on_bridge_progress(t: BridgeDownloadTask) -> None:
-                    self.log_message(f"[cyan][Köprü][/] {t.name} -> {t.status}")
+                    self.log_message(f"[cyan]\\[Köprü][/] {escape(t.name)} -> {escape(t.status)}")
 
                 tasks = await self.bridge_server.resolve_and_download_batch(
                     batch_items, on_progress=_on_bridge_progress, open_browser=True
@@ -1014,28 +1044,42 @@ class StardewTUIApp(App):
 
                 for task in tasks:
                     if task.status == "completed" and task.local_archive:
-                        installed = self.profile_manager.install_from_archive(
-                            task.local_archive, profile_name=profile
-                        )
-                        for m in installed:
+                        try:
+                            installed = await asyncio.to_thread(
+                                self.profile_manager.install_from_archive,
+                                task.local_archive,
+                                profile,
+                            )
+                            for m in installed:
+                                was_enabled = enabled_snapshot.get(
+                                    m.unique_id.lower(),
+                                    enabled_snapshot.get(task.unique_id.lower(), True),
+                                )
+                                self.db.set_profile_mod(
+                                    profile, m.unique_id, m.version, enabled=was_enabled
+                                )
+                                self.log_message(
+                                    f"[bold green]\\[Nexus Güncellendi][/] {escape(m.name)} -> v{escape(m.version)}"
+                                )
+                        except Exception as install_exc:
                             self.log_message(
-                                f"[bold green][Nexus Güncellendi][/] {m.name} -> v{m.version}"
+                                f"[bold red]\\[Nexus Kurulum Hatası][/] {escape(task.name)}: {escape(str(install_exc))}"
                             )
                     else:
                         self.log_message(
-                            f"[bold red][Nexus Hata][/] {task.name}: {task.error}"
+                            f"[bold red]\\[Nexus Hata][/] {escape(task.name)}: {escape(str(task.error or ''))}"
                         )
 
             for uid, err in summary.failed_mods.items():
-                self.log_message(f"[bold red][Hata][/] {uid}: {err}")
+                self.log_message(f"[bold red]\\[Hata][/] {escape(uid)}: {escape(str(err))}")
 
             if self.profile_manager.game_path:
-                self.profile_manager.deploy_profile(profile)
+                await asyncio.to_thread(self.profile_manager.deploy_profile, profile)
 
-            self.refresh_mods_table()
+            self.refresh_mods_table(reload_db=True)
             self.notify("Güncelleme işlemi tamamlandı.")
         except Exception as exc:
-            self.log_message(f"[bold red]Güncelleme hatası:[/] {exc}")
+            self.log_message(f"[bold red]Güncelleme hatası:[/] {escape(str(exc))}")
 
     def action_launch_smapi(self) -> None:
         if not self.game_path or not self.game_path.exists():
@@ -1045,14 +1089,14 @@ class StardewTUIApp(App):
         try:
             self.profile_manager.deploy_profile(self.active_profile)
         except Exception as exc:
-            self.log_message(f"[bold red]Dağıtım uyarısı:[/] {exc}")
+            self.log_message(f"[bold red]Dağıtım uyarısı:[/] {escape(str(exc))}")
 
         smapi_bin = self.game_path / "StardewModdingAPI"
         vanilla_bin = self.game_path / "StardewValley"
         target_bin = smapi_bin if smapi_bin.exists() else vanilla_bin
 
         if not target_bin.exists():
-            self.log_message(f"[bold red]Çalıştırılabilir dosya bulunamadı:[/] {target_bin}")
+            self.log_message(f"[bold red]Çalıştırılabilir dosya bulunamadı:[/] {escape(str(target_bin))}")
             return
 
         # SMAPI/oyun çıktısı TUI ekranının üstüne yazılmasın diye: stdout/stderr bir log
@@ -1071,13 +1115,13 @@ class StardewTUIApp(App):
                     start_new_session=True,
                 )
         except Exception as exc:
-            self.log_message(f"[bold red]Oyun başlatılamadı:[/] {exc}")
+            self.log_message(f"[bold red]Oyun başlatılamadı:[/] {escape(str(exc))}")
             self.notify(f"Oyun başlatılamadı: {exc}", severity="error")
             return
 
         self.log_message(
-            f"[bold green]Oyun başlatıldı:[/] {target_bin.name} (Profil: {self.active_profile}) "
-            f"[dim]| Konsol çıktısı: {launch_log}[/]"
+            f"[bold green]Oyun başlatıldı:[/] {escape(target_bin.name)} (Profil: {escape(self.active_profile)}) "
+            f"[dim]| Konsol çıktısı: {escape(str(launch_log))}[/]"
         )
         self.notify("Oyun başlatıldı. SMAPI çıktısı log dosyasına yazılıyor.")
 
@@ -1099,7 +1143,7 @@ class StardewTUIApp(App):
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
-            self.log_message(f"[cyan]Açıldı:[/] {path}")
+            self.log_message(f"[cyan]Açıldı:[/] {escape(str(path))}")
         except FileNotFoundError:
             self.notify("xdg-open bulunamadı (xdg-utils paketini kurun).", severity="error")
         except Exception as exc:
@@ -1119,33 +1163,41 @@ class StardewTUIApp(App):
         self._open_path(Path(mod["pool_path"]))
 
     def _install_archive_paths(self, paths: list[Path]) -> None:
-        """Verilen bir veya birden fazla arşiv dosyasını aktif profile kurar."""
+        """Verilen bir veya birden fazla arşiv dosyasını arka planda aktif profile kurar."""
+        self.run_worker(self._install_archive_paths_async(paths), exclusive=False)
+
+    async def _install_archive_paths_async(self, paths: list[Path]) -> None:
+        profile = self.active_profile
         total_installed = 0
         for raw_path in paths:
             zip_path = raw_path.expanduser().resolve()
             if not zip_path.is_file():
-                self.log_message(f"[bold red]Dosya bulunamadı:[/] {zip_path}")
+                self.log_message(f"[bold red]Dosya bulunamadı:[/] {escape(str(zip_path))}")
                 continue
             try:
-                manifests = self.profile_manager.install_from_archive(
-                    zip_path, profile_name=self.active_profile
+                manifests = await asyncio.to_thread(
+                    self.profile_manager.install_from_archive,
+                    zip_path,
+                    profile,
                 )
                 for m in manifests:
                     total_installed += 1
                     self.log_message(
-                        f"[bold green][Arşiv Kuruldu][/] {m.name} v{m.version} -> {self.active_profile}"
+                        f"[bold green]\\[Arşiv Kuruldu][/] {escape(m.name)} v{escape(m.version)} -> {escape(profile)}"
                     )
             except Exception as exc:
-                self.log_message(f"[bold red]Arşiv Kurulum Hatası ({zip_path.name}):[/] {exc}")
+                self.log_message(
+                    f"[bold red]Arşiv Kurulum Hatası ({escape(zip_path.name)}):[/] {escape(str(exc))}"
+                )
                 self.notify(f"{zip_path.name}: {exc}", severity="error")
 
         if total_installed > 0:
-            self.refresh_mods_table()
-            self.notify(f"{total_installed} mod '{self.active_profile}' profiline kuruldu.")
+            self.refresh_mods_table(reload_db=True)
+            self.notify(f"{total_installed} mod '{profile}' profiline kuruldu.")
 
     def action_pick_and_install_archive(self) -> None:
         """Sistem dosya seçicisini (veya TUI dosya gezginini) açarak arşiv seçtirir ve kurar."""
-        asyncio.create_task(self._open_archive_picker_flow())
+        self.run_worker(self._open_archive_picker_flow(), exclusive=False)
 
     async def _open_archive_picker_flow(self) -> None:
         start_dir = _get_default_downloads_dir()
@@ -1207,85 +1259,115 @@ class StardewTUIApp(App):
             self.notify("Lütfen bir Nexus Collection URL'si veya slug kodu girin!", severity="warning")
             return
 
-        self.log_message(f"[bold cyan]Nexus Koleksiyonu çekiliyor:[/] {url_or_slug}")
+        self.log_message(f"[bold cyan]Nexus Koleksiyonu çekiliyor:[/] {escape(url_or_slug)}")
         try:
+            if custom_profile:
+                custom_profile = validate_profile_name(custom_profile)
             pack_path = await fetch_collection_as_modpack_async(url_or_slug)
             self.query_one("#input_modpack_path", Input).value = str(pack_path)
             if custom_profile:
                 self.query_one("#input_modpack_profile", Input).value = custom_profile
 
             self.log_message(
-                f"[bold green]Koleksiyon JSON listesi oluşturuldu:[/] {pack_path.name}"
+                f"[bold green]Koleksiyon JSON listesi oluşturuldu:[/] {escape(pack_path.name)}"
             )
             if auto_install:
                 await self._run_modpack_install(pack_path, custom_profile)
             else:
                 self.notify(f"Koleksiyon kaydedildi: {pack_path.name}")
         except Exception as exc:
-            self.log_message(f"[bold red]Koleksiyon çekme hatası:[/] {exc}")
+            self.log_message(f"[bold red]Koleksiyon çekme hatası:[/] {escape(str(exc))}")
             self.notify(f"Koleksiyon hatası: {exc}", severity="error")
 
     async def _run_modpack_install(self, pack_path: Path, custom_profile: str | None) -> None:
         if not pack_path.exists():
-            self.log_message(f"[bold red]Mod paketi dosyası bulunamadı:[/] {pack_path}")
+            self.log_message(f"[bold red]Mod paketi dosyası bulunamadı:[/] {escape(str(pack_path))}")
             self.notify("Mod paketi dosyası bulunamadı!", severity="error")
             return
 
-        self.log_message(f"[bold cyan]Mod paketi kurulumu başlatılıyor:[/] {pack_path.name}")
+        self.log_message(f"[bold cyan]Mod paketi kurulumu başlatılıyor:[/] {escape(pack_path.name)}")
         try:
+            if custom_profile:
+                custom_profile = validate_profile_name(custom_profile)
             report = await self.modpack_manager.install_modpack(
                 pack_path=pack_path,
                 target_profile=custom_profile if custom_profile else None,
                 deploy_after=True,
-                on_status=lambda s: self.log_message(f"[cyan]{s}[/]"),
+                on_status=lambda s: self.log_message(f"[cyan]{escape(str(s))}[/]"),
             )
             self.settings["active_profile"] = report.profile_name
             save_settings(self.settings)
             self.refresh_profile_select()
-            self.refresh_mods_table()
+            self.refresh_mods_table(reload_db=True)
 
             self.log_message(
-                f"[bold green]Mod Paketi Kuruldu ({report.pack_name} -> {report.profile_name}):[/] "
+                f"[bold green]Mod Paketi Kuruldu ({escape(report.pack_name)} -> {escape(report.profile_name)}):[/] "
                 f"Havuzdan: {len(report.reused_from_pool)}, "
                 f"GitHub: {len(report.installed_from_github)}, "
                 f"Nexus Köprüsü: {len(report.installed_from_nexus)}, "
                 f"Hatalı: {len(report.failed_mods)}"
             )
             for uid, err in report.failed_mods.items():
-                self.log_message(f"[bold red]  - {uid}:[/] {err}")
+                self.log_message(f"[bold red]  - {escape(uid)}:[/] {escape(str(err))}")
 
             self.notify(f"'{report.pack_name}' paketi '{report.profile_name}' profiline kuruldu!")
         except Exception as exc:
-            self.log_message(f"[bold red]Mod paketi kurulum hatası:[/] {exc}")
+            self.log_message(f"[bold red]Mod paketi kurulum hatası:[/] {escape(str(exc))}")
+
+    async def _run_cleanup_pool(self) -> None:
+        try:
+            removed, freed = await asyncio.to_thread(
+                self.profile_manager.cleanup_unused_pool_mods
+            )
+            mb = freed / (1024 * 1024)
+            self.log_message(
+                f"[bold green]\\[Havuz Temizliği][/] Hiçbir profilde kullanılmayan {removed} mod silindi ({mb:.2f} MB alan açıldı)."
+            )
+            self.notify(f"{removed} boşta mod temizlendi ({mb:.1f} MB).")
+        except Exception as exc:
+            self.log_message(f"[bold red]Havuz temizleme hatası:[/] {escape(str(exc))}")
+            self.notify(f"Havuz temizleme hatası: {exc}", severity="error")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id
 
         if bid == "btn_new_profile":
             inp = self.query_one("#input_quick_action", Input)
-            name = inp.value.strip()
-            if not name:
+            raw_name = inp.value.strip()
+            if not raw_name:
                 self.notify("Yeni profil adını kutucuğa yazın.", severity="warning")
                 return
-            self.db.create_profile(name)
+            try:
+                name = validate_profile_name(raw_name)
+                self.db.create_profile(name)
+            except ValueError as exc:
+                self.log_message(f"[bold red]Geçersiz profil adı:[/] {escape(str(exc))}")
+                self.notify(str(exc), severity="error")
+                return
             self.settings["active_profile"] = name
             save_settings(self.settings)
             inp.value = ""
             self.refresh_profile_select()
-            self.refresh_mods_table()
-            self.log_message(f"[bold green]Yeni profil oluşturuldu ve seçildi:[/] {name}")
+            self.refresh_mods_table(reload_db=True)
+            self.log_message(f"[bold green]Yeni profil oluşturuldu ve seçildi:[/] {escape(name)}")
 
         elif bid == "btn_delete_profile":
             prof = self.active_profile
             if prof == "default":
                 self.notify("'default' profili silinemez!", severity="warning")
                 return
-            if self.profile_manager.delete_profile_completely(prof):
+            try:
+                deleted = self.profile_manager.delete_profile_completely(prof)
+            except ValueError as exc:
+                self.log_message(f"[bold red]Profil silme hatası:[/] {escape(str(exc))}")
+                self.notify(str(exc), severity="error")
+                return
+            if deleted:
                 self.settings["active_profile"] = "default"
                 save_settings(self.settings)
                 self.refresh_profile_select()
-                self.refresh_mods_table()
-                self.log_message(f"[bold yellow]'{prof}' profili silindi.[/] Aktif profil: default")
+                self.refresh_mods_table(reload_db=True)
+                self.log_message(f"[bold yellow]'{escape(prof)}' profili silindi.[/] Aktif profil: default")
                 self.notify(f"'{prof}' profili silindi.")
 
         elif bid == "btn_install_zip":
@@ -1323,7 +1405,13 @@ class StardewTUIApp(App):
             self._open_path(MODS_POOL_DIR, create=True)
 
         elif bid == "btn_open_profile_dir":
-            self._open_path(PROFILES_DIR / self.active_profile, create=True)
+            try:
+                prof_dir = safe_child_path(PROFILES_DIR, validate_profile_name(self.active_profile))
+            except ValueError as exc:
+                self.log_message(f"[bold red]Profil dizini hatası:[/] {escape(str(exc))}")
+                self.notify(str(exc), severity="error")
+                return
+            self._open_path(prof_dir, create=True)
 
         elif bid == "btn_open_launch_log":
             self._open_path(APP_CACHE_DIR / "smapi_launch.log")
@@ -1340,31 +1428,44 @@ class StardewTUIApp(App):
         elif bid == "btn_fetch_and_install_collection":
             col_url = self.query_one("#input_collection_url", Input).value.strip()
             col_prof = self.query_one("#input_collection_profile", Input).value.strip()
-            asyncio.create_task(
-                self._run_collection_fetch(col_url, col_prof or None, auto_install=True)
+            self.run_worker(
+                self._run_collection_fetch(col_url, col_prof or None, auto_install=True),
+                exclusive=False,
             )
 
         elif bid == "btn_fetch_collection_only":
             col_url = self.query_one("#input_collection_url", Input).value.strip()
             col_prof = self.query_one("#input_collection_profile", Input).value.strip()
-            asyncio.create_task(
-                self._run_collection_fetch(col_url, col_prof or None, auto_install=False)
+            self.run_worker(
+                self._run_collection_fetch(col_url, col_prof or None, auto_install=False),
+                exclusive=False,
             )
 
         elif bid == "btn_browse_modpack":
-            asyncio.create_task(self._open_modpack_picker_flow())
+            self.run_worker(self._open_modpack_picker_flow(), exclusive=False)
 
         elif bid == "btn_install_modpack":
             pack_str = self.query_one("#input_modpack_path", Input).value.strip()
             prof_str = self.query_one("#input_modpack_profile", Input).value.strip()
             pack_path = Path(pack_str).expanduser().resolve()
-            asyncio.create_task(self._run_modpack_install(pack_path, prof_str or None))
+            self.run_worker(
+                self._run_modpack_install(pack_path, prof_str or None),
+                exclusive=False,
+            )
 
         elif bid == "btn_export_modpack":
-            out_file = Path(f"{self.active_profile}_modpack.json").resolve()
-            self.modpack_manager.export_profile_to_modpack(self.active_profile, out_file)
-            self.log_message(f"[bold green]Profil dışa aktarıldı:[/] {out_file}")
-            self.notify(f"Kaydedildi: {out_file.name}")
+            try:
+                safe_prof = validate_profile_name(self.active_profile)
+                out_file = safe_child_path(
+                    Path.cwd(),
+                    f"{sanitize_path_component(safe_prof)}_modpack.json",
+                )
+                self.modpack_manager.export_profile_to_modpack(safe_prof, out_file)
+                self.log_message(f"[bold green]Profil dışa aktarıldı:[/] {escape(str(out_file))}")
+                self.notify(f"Kaydedildi: {out_file.name}")
+            except ValueError as exc:
+                self.log_message(f"[bold red]Dışa aktarma hatası:[/] {escape(str(exc))}")
+                self.notify(str(exc), severity="error")
 
         elif bid in ("btn_open_nexus", "btn_open_nexus_settings"):
             self.bridge_server.open_nexus_tab_if_needed()
@@ -1374,18 +1475,13 @@ class StardewTUIApp(App):
             detected = detect_game_path()
             if detected:
                 self.query_one("#input_game_path", Input).value = str(detected)
-                self.log_message(f"[bold green]Oyun dizini otomatik tespit edildi:[/] {detected}")
+                self.log_message(f"[bold green]Oyun dizini otomatik tespit edildi:[/] {escape(str(detected))}")
                 self.notify("Oyun dizini bulundu!")
             else:
                 self.notify("Varsayılan dizinlerde Stardew Valley bulunamadı.", severity="warning")
 
         elif bid == "btn_cleanup_pool":
-            removed, freed = self.profile_manager.cleanup_unused_pool_mods()
-            mb = freed / (1024 * 1024)
-            self.log_message(
-                f"[bold green][Havuz Temizliği][/] Hiçbir profilde kullanılmayan {removed} mod silindi ({mb:.2f} MB alan açıldı)."
-            )
-            self.notify(f"{removed} boşta mod temizlendi ({mb:.1f} MB).")
+            self.run_worker(self._run_cleanup_pool(), exclusive=False)
 
         elif bid == "btn_save_settings":
             path_str = self.query_one("#input_game_path", Input).value.strip()
@@ -1409,7 +1505,7 @@ class StardewTUIApp(App):
             self.modpack_manager.smapi.game_version = game_ver
 
             self.log_message(
-                f"[bold green]Ayarlar kaydedildi.[/] Oyun yolu: {self.game_path} | SMAPI: {smapi_ver} | Oyun: {game_ver}"
+                f"[bold green]Ayarlar kaydedildi.[/] Oyun yolu: {escape(str(self.game_path))} | SMAPI: {escape(smapi_ver)} | Oyun: {escape(game_ver)}"
             )
             self.notify("Ayarlar kaydedildi.")
 

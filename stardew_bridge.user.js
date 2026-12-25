@@ -1,11 +1,13 @@
 // ==UserScript==
 // @name         Stardew-TUI Nexus Otomatik İndirme Köprüsü
 // @namespace    http://127.0.0.1:19230/
-// @version      1.0.0
+// @version      1.1.0
 // @description  Stardew-TUI yerel mod yöneticisi için Nexus Mods CDN bağlantılarını arka planda çözer.
 // @author       Stardew-TUI
 // @match        https://www.nexusmods.com/*
-// @grant        none
+// @match        https://next.nexusmods.com/*
+// @grant        GM_getValue
+// @grant        GM_setValue
 // ==/UserScript==
 
 (function () {
@@ -14,9 +16,48 @@
     const BRIDGE_BASE = 'http://127.0.0.1:19230';
     const STARDEW_GAME_ID = 1303;
     const POLL_INTERVAL_MS = 2500;
+    const TOKEN_STORAGE_KEY = 'stardew_tui_bridge_token';
     let isBusy = false;
 
-    // Sağ alt köşede durum göstergesi oluştur
+    function getBridgeToken() {
+        if (typeof GM_getValue === 'function') {
+            return String(GM_getValue(TOKEN_STORAGE_KEY, '') || '').trim();
+        }
+        return String(window.localStorage.getItem(TOKEN_STORAGE_KEY) || '').trim();
+    }
+
+    function setBridgeToken(token) {
+        const cleaned = String(token || '').trim();
+        if (typeof GM_setValue === 'function') {
+            GM_setValue(TOKEN_STORAGE_KEY, cleaned);
+        } else {
+            window.localStorage.setItem(TOKEN_STORAGE_KEY, cleaned);
+        }
+        return cleaned;
+    }
+
+    function promptForToken() {
+        const current = getBridgeToken();
+        const entered = window.prompt(
+            'Stardew-TUI Köprü Oturum Tokeni (Ayarlar sekmesindeki X-Bridge-Token değeri):',
+            current
+        );
+        if (entered !== null) {
+            setBridgeToken(entered);
+            setBadge('Stardew-TUI Köprüsü: Token güncellendi', '#89b4fa');
+        }
+    }
+
+    function bridgeHeaders(extra) {
+        const headers = Object.assign({}, extra || {});
+        const token = getBridgeToken();
+        if (token) {
+            headers['X-Bridge-Token'] = token;
+        }
+        return headers;
+    }
+
+    // Sağ alt köşede durum göstergesi oluştur (tıklayınca token girilebilir)
     const badge = document.createElement('div');
     badge.style.cssText = [
         'position:fixed',
@@ -30,9 +71,12 @@
         'padding:8px 14px',
         'font-family:monospace',
         'font-size:12px',
+        'cursor:pointer',
         'box-shadow:0 4px 12px rgba(0,0,0,0.5)'
     ].join(';');
+    badge.title = 'Köprü oturum tokenini (X-Bridge-Token) ayarlamak için tıklayın';
     badge.textContent = 'Stardew-TUI Köprüsü: Bekleniyor...';
+    badge.addEventListener('click', promptForToken);
     document.body.appendChild(badge);
 
     function setBadge(text, borderColor) {
@@ -117,7 +161,14 @@
         isBusy = true;
 
         try {
-            const res = await fetch(`${BRIDGE_BASE}/api/next-task`);
+            const res = await fetch(`${BRIDGE_BASE}/api/next-task`, {
+                headers: bridgeHeaders()
+            });
+            if (res.status === 401) {
+                setBadge('Stardew-TUI: Token Gerekli (Tıklayın)', '#f9e2af');
+                isBusy = false;
+                return;
+            }
             if (!res.ok) {
                 setBadge('Stardew-TUI: Uygulama Kapalı', '#6c7086');
                 isBusy = false;
@@ -144,7 +195,7 @@
 
                 await fetch(`${BRIDGE_BASE}/api/resolve-task`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: bridgeHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({
                         task_id: task.task_id,
                         success: true,
@@ -158,7 +209,7 @@
                 console.error('[Stardew-TUI] Görev hatası:', taskErr);
                 await fetch(`${BRIDGE_BASE}/api/resolve-task`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: bridgeHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({
                         task_id: task.task_id,
                         success: false,

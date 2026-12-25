@@ -1,9 +1,11 @@
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from config import sanitize_path_component, validate_profile_name, validate_unique_id
 from database import ModDatabase
 from profile_manager import ProfileManager
 from smapi_client import SmapiClient
@@ -65,13 +67,19 @@ class ModpackManager:
         """
         raw = json.loads(pack_path.read_text(encoding="utf-8-sig"))
         pack_name = str(raw.get("name") or pack_path.stem).strip()
-        profile_name = str(raw.get("profile") or pack_name.lower().replace(" ", "_")).strip()
+        raw_profile = raw.get("profile")
+        if raw_profile is not None and str(raw_profile).strip():
+            profile_name = validate_profile_name(str(raw_profile))
+        else:
+            derived = re.sub(r"[^a-zA-Z0-9._@-]+", "_", pack_name.lower()).strip("._") or "modpack"
+            profile_name = validate_profile_name(sanitize_path_component(derived, fallback="modpack"))
 
         entries: list[ModpackEntry] = []
         for item in raw.get("mods", []):
             uid = str(item.get("unique_id") or item.get("id") or "").strip()
             if not uid:
                 continue
+            validate_unique_id(uid)
             entries.append(
                 ModpackEntry(
                     unique_id=uid,
@@ -166,7 +174,7 @@ class ModpackManager:
         Mod paketindeki tüm modları uçtan uca otomatik indirir, kurar ve profile bağlar.
         """
         pack_name, default_profile, entries = self.parse_modpack_file(pack_path)
-        profile_name = target_profile or default_profile
+        profile_name = validate_profile_name(target_profile) if target_profile else default_profile
         self.db.create_profile(profile_name)
 
         report = ModpackInstallReport(
@@ -247,32 +255,37 @@ class ModpackManager:
         if github_queue:
             sem = asyncio.Semaphore(4)
 
-            async def _download_gh_entry(entry: ModpackEntry) -> None:
-                assert entry.github_repo is not None
-                async with sem:
-                    if on_status:
-                        on_status(f"[GitHub] İndiriliyor: {entry.name} ({entry.github_repo})...")
-                    try:
-                        info = smapi_lookup.get(entry.unique_id.lower())
-                        target_uid = (info.canonical_id if info and info.canonical_id else entry.unique_id)
-                        short_name = target_uid.split(".")[-1]
-                        archive_path = await self.gh.download_from_repo(
-                            entry.github_repo, preferred_mod_name=short_name
-                        )
-                        installed = self.profile_manager.install_from_archive(
-                            archive_path, profile_name=profile_name
-                        )
-                        for m in installed:
-                            self.db.set_profile_mod(profile_name, m.unique_id, m.version, enabled=entry.enabled)
-                        report.installed_from_github.append(entry.name)
-                    except Exception as exc:
-                        # GitHub başarısız olursa ve Nexus ID varsa Nexus kuyruğuna aktar
-                        if entry.nexus_id:
-                            nexus_queue.append(entry)
-                        else:
-                            report.failed_mods[entry.unique_id] = f"GitHub hatası: {exc}"
+            async with self.gh.create_client(timeout=60.0) as gh_client:
+                async def _download_gh_entry(entry: ModpackEntry) -> None:
+                    assert entry.github_repo is not None
+                    async with sem:
+                        if on_status:
+                            on_status(f"[GitHub] İndiriliyor: {entry.name} ({entry.github_repo})...")
+                        try:
+                            info = smapi_lookup.get(entry.unique_id.lower())
+                            target_uid = (info.canonical_id if info and info.canonical_id else entry.unique_id)
+                            short_name = target_uid.split(".")[-1]
+                            archive_path = await self.gh.download_from_repo(
+                                entry.github_repo,
+                                preferred_mod_name=short_name,
+                                client=gh_client,
+                            )
+                            installed = await asyncio.to_thread(
+                                self.profile_manager.install_from_archive,
+                                archive_path,
+                                profile_name,
+                            )
+                            for m in installed:
+                                self.db.set_profile_mod(profile_name, m.unique_id, m.version, enabled=entry.enabled)
+                            report.installed_from_github.append(entry.name)
+                        except Exception as exc:
+                            # GitHub başarısız olursa ve Nexus ID varsa Nexus kuyruğuna aktar
+                            if entry.nexus_id:
+                                nexus_queue.append(entry)
+                            else:
+                                report.failed_mods[entry.unique_id] = f"GitHub hatası: {exc}"
 
-            await asyncio.gather(*(_download_gh_entry(e) for e in github_queue))
+                await asyncio.gather(*(_download_gh_entry(e) for e in github_queue))
 
         # 4. Nexus kuyruğundaki modları Localhost + Userscript Köprüsü ile otomatik indir
         if nexus_queue:
@@ -304,8 +317,10 @@ class ModpackManager:
             for task in tasks:
                 if task.status == "completed" and task.local_archive and task.local_archive.exists():
                     try:
-                        installed = self.profile_manager.install_from_archive(
-                            task.local_archive, profile_name=profile_name
+                        installed = await asyncio.to_thread(
+                            self.profile_manager.install_from_archive,
+                            task.local_archive,
+                            profile_name,
                         )
                         is_enabled = enabled_lookup.get(task.unique_id.lower(), True)
                         for m in installed:
@@ -320,16 +335,17 @@ class ModpackManager:
 
         # 5. Profili oyunun Mods/ klasörüne Symlink olarak dağıt
         if deploy_after and self.profile_manager.game_path:
-            self.profile_manager.deploy_profile(profile_name)
+            await asyncio.to_thread(self.profile_manager.deploy_profile, profile_name)
 
         return report
 
     def export_profile_to_modpack(self, profile_name: str, output_path: Path) -> Path:
         """Mevcut bir profili tek tıkla kurulabilir modpack.json dosyası olarak dışa aktarır."""
-        mods = self.db.get_profile_mods(profile_name)
+        safe_profile = validate_profile_name(profile_name)
+        mods = self.db.get_profile_mods(safe_profile)
         export_data = {
-            "name": f"{profile_name} Modpack",
-            "profile": profile_name,
+            "name": f"{safe_profile} Modpack",
+            "profile": safe_profile,
             "mods": [
                 {
                     "unique_id": m["unique_id"],

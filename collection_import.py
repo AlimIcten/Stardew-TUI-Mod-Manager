@@ -38,8 +38,11 @@ query CollectionRevisionMods ($revision: Int, $slug: String!, $viewAdultContent:
 
 
 def extract_slug(url_or_slug: str) -> str:
-    match = re.search(r"/collections/([a-zA-Z0-9]+)", url_or_slug)
-    return match.group(1) if match else url_or_slug.strip()
+    match = re.search(r"/collections/([a-zA-Z0-9_-]+)", url_or_slug)
+    slug = match.group(1) if match else url_or_slug.strip()
+    if not slug or not re.fullmatch(r"[a-zA-Z0-9_-]+", slug):
+        raise ValueError(f"Geçersiz Nexus Collection slug değeri: {url_or_slug!r}")
+    return slug
 
 
 def _parse_collection_response(slug: str, data: dict) -> tuple[dict, bool]:
