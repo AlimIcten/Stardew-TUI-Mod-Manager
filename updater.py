@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import dataclass, field
 from typing import Any
@@ -86,61 +87,66 @@ class ModUpdater:
         update_map = await self.check_profile_updates(profile_name)
         summary.checked_count = len(update_map)
 
-        for unique_id, info in update_map.items():
-            local_mod = mod_lookup.get(unique_id.lower())
-            if not local_mod:
-                continue
-
-            if not info.has_update:
-                summary.up_to_date_count += 1
-                continue
-
-            # Öncelik 1: GitHub üzerinden doğrudan, beklemesiz güncelleme
-            gh_repo = info.github_repo or local_mod.get("github_repo")
-            if gh_repo:
-                try:
-                    short_name = unique_id.split(".")[-1]
-                    archive_path = await self.gh.download_from_repo(
-                        gh_repo, preferred_mod_name=short_name
-                    )
-                    was_enabled = bool(local_mod.get("enabled", 1))
-                    installed_manifests = self.profile_manager.install_from_archive(
-                        archive_path, profile_name=profile_name
-                    )
-                    # Modun etkin/pasif durumunu koru
-                    for m in installed_manifests:
-                        self.db.set_profile_mod(
-                            profile_name, m.unique_id, m.version, enabled=was_enabled
-                        )
-                    summary.updated_via_github.append(
-                        f"{local_mod['name']} ({info.installed_version} -> {info.latest_version})"
-                    )
+        async with self.gh.create_client(timeout=60.0) as gh_client:
+            for unique_id, info in update_map.items():
+                local_mod = mod_lookup.get(unique_id.lower())
+                if not local_mod:
                     continue
-                except Exception as exc:
-                    # GitHub indirmesi başarısız olursa ve Nexus ID varsa Nexus kuyruğuna düşür
-                    if not (info.nexus_id or local_mod.get("nexus_id")):
-                        summary.failed_mods[unique_id] = str(exc)
-                        continue
 
-            # Öncelik 2: Nexus Mods kuyruğuna ekle (Faz 3 Userscript Köprüsü için)
-            nexus_id = info.nexus_id or local_mod.get("nexus_id")
-            if nexus_id:
-                summary.pending_nexus_queue.append(
-                    PendingNexusDownload(
-                        unique_id=local_mod["unique_id"],
-                        name=local_mod["name"],
-                        nexus_id=int(nexus_id),
-                        installed_version=info.installed_version,
-                        target_version=info.latest_version,
-                        update_url=info.update_url
-                        or f"https://www.nexusmods.com/stardewvalley/mods/{nexus_id}?tab=files",
+                if not info.has_update:
+                    summary.up_to_date_count += 1
+                    continue
+
+                # Öncelik 1: GitHub üzerinden doğrudan, beklemesiz güncelleme
+                gh_repo = info.github_repo or local_mod.get("github_repo")
+                if gh_repo:
+                    try:
+                        short_name = unique_id.split(".")[-1]
+                        archive_path = await self.gh.download_from_repo(
+                            gh_repo,
+                            preferred_mod_name=short_name,
+                            client=gh_client,
+                        )
+                        was_enabled = bool(local_mod.get("enabled", 1))
+                        installed_manifests = await asyncio.to_thread(
+                            self.profile_manager.install_from_archive,
+                            archive_path,
+                            profile_name,
+                        )
+                        # Modun etkin/pasif durumunu koru
+                        for m in installed_manifests:
+                            self.db.set_profile_mod(
+                                profile_name, m.unique_id, m.version, enabled=was_enabled
+                            )
+                        summary.updated_via_github.append(
+                            f"{local_mod['name']} ({info.installed_version} -> {info.latest_version})"
+                        )
+                        continue
+                    except Exception as exc:
+                        # GitHub indirmesi başarısız olursa ve Nexus ID varsa Nexus kuyruğuna düşür
+                        if not (info.nexus_id or local_mod.get("nexus_id")):
+                            summary.failed_mods[unique_id] = str(exc)
+                            continue
+
+                # Öncelik 2: Nexus Mods kuyruğuna ekle (Faz 3 Userscript Köprüsü için)
+                nexus_id = info.nexus_id or local_mod.get("nexus_id")
+                if nexus_id:
+                    summary.pending_nexus_queue.append(
+                        PendingNexusDownload(
+                            unique_id=local_mod["unique_id"],
+                            name=local_mod["name"],
+                            nexus_id=int(nexus_id),
+                            installed_version=info.installed_version,
+                            target_version=info.latest_version,
+                            update_url=info.update_url
+                            or f"https://www.nexusmods.com/stardewvalley/mods/{nexus_id}?tab=files",
+                        )
                     )
-                )
-            else:
-                summary.failed_mods[unique_id] = "Geçerli bir GitHub veya Nexus indirme kaynağı bulunamadı."
+                else:
+                    summary.failed_mods[unique_id] = "Geçerli bir GitHub veya Nexus indirme kaynağı bulunamadı."
 
         # GitHub'dan güncellenen mod varsa ve oyun dizini tanımlıysa Symlink'leri yenile
         if summary.updated_via_github and redeploy and self.profile_manager.game_path:
-            self.profile_manager.deploy_profile(profile_name)
+            await asyncio.to_thread(self.profile_manager.deploy_profile, profile_name)
 
         return summary
